@@ -11,6 +11,6 @@
   "keywords": ["buenos-aires", "streets", "history", "map"],
   "license": "MIT",
   "devDependencies": {
-    "esbuild": "^0.20.0"
+    "esbuild": "^0.28.2"
   }
 }
