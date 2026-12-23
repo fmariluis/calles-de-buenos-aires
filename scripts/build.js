@@ -50,6 +50,8 @@ async function build() {
   html = html.replace('style.css', 'style.min.css');
   fs.writeFileSync(path.join(distDir, 'index.html'), html);
 
+  fs.copyFileSync(path.join(publicDir, 'street-matching.js'), path.join(distDir, 'street-matching.js'));
+
   // Copy favicon
   console.log('Copying favicon...');
   fs.copyFileSync(

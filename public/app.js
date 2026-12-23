@@ -25,9 +25,9 @@ const CONFIG = {
 };
 
 let map;
-let streetData = {};
+const streetData = new Map();
 let streetsLayer;
-let streetLayers = {}; // Map street names to their layers for highlighting
+const streetLayers = Object.create(null); // Map street names to their layers for highlighting
 let allStreetNames = []; // For search
 let highlightedLayer = null;
 let searchSelectedIndex = -1; // For keyboard navigation
@@ -60,7 +60,7 @@ function escapeHtml(text) {
   if (!text) return '';
   const div = document.createElement('div');
   div.textContent = text;
-  return div.innerHTML;
+  return div.innerHTML.replace(/"/g, '&quot;');
 }
 
 // Validate Wikipedia URLs
@@ -68,7 +68,7 @@ function isValidWikipediaUrl(url) {
   if (!url) return false;
   try {
     const parsed = new URL(url);
-    return parsed.hostname.endsWith('wikipedia.org') && parsed.protocol === 'https:';
+    return parsed.origin === 'https://es.wikipedia.org' && parsed.pathname.startsWith('/wiki/');
   } catch {
     return false;
   }
@@ -218,87 +218,19 @@ function initMap() {
 // Load the historical street data
 async function loadStreetData() {
   try {
-    const response = await fetch('./data/calles_buenos_aires_final.json');
-    const data = await response.json();
-
-    // Create lookup by all normalized variants of street name
-    data.streets.forEach(street => {
-      const variants = getNameVariants(street.current_name);
-      variants.forEach(variant => {
-        if (!streetData[variant]) {
-          streetData[variant] = street;
-        }
-      });
-    });
-
-    console.log(`Loaded ${data.streets.length} streets with ${Object.keys(streetData).length} lookup keys`);
-
-    // Load GeoJSON streets if available
-    await loadStreetsGeoJSON();
-
-    hideLoading();
-  } catch (error) {
-    console.error('Error loading street data:', error);
-    showError('Error al cargar los datos de las calles. Por favor, recarga la página.');
-    hideLoading();
-  }
-}
-
-// Normalize street name for matching
-function normalizeStreetName(name) {
-  if (!name) return '';
-  let n = name
-    .toUpperCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '') // Remove accents
-    .replace(/[,.]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  // Remove common prefixes
-  n = n.replace(/^(AVENIDA|AV\.?|CALLE|PASAJE|PASEO)\s+/i, '');
-
-  // Remove titles
-  n = n.replace(/\b(DOCTOR|DR\.?|CORONEL|GENERAL|TENIENTE|CAPITAN|ALMIRANTE|INGENIERO|ING\.?|PRESIDENTE|DIPUTADO NACIONAL|MECANICO MILITAR)\s+/gi, '');
-
-  return n;
-}
-
-// Get all possible normalized forms of a name
-function getNameVariants(name) {
-  const variants = new Set();
-  const base = normalizeStreetName(name);
-  variants.add(base);
-
-  // For "LASTNAME, FIRSTNAME" pattern, also try "FIRSTNAME LASTNAME"
-  if (name.includes(', ')) {
-    const parts = name.split(', ');
-    if (parts.length === 2) {
-      const reversed = `${parts[1]} ${parts[0]}`;
-      variants.add(normalizeStreetName(reversed));
-    }
-  }
-
-  // Try just the last part after comma
-  if (name.includes(', ')) {
-    variants.add(normalizeStreetName(name.split(', ')[0]));
-  }
-
-  return variants;
-}
-
-// Load Buenos Aires streets GeoJSON
-async function loadStreetsGeoJSON() {
-  try {
-    const response = await fetch('./data/buenos_aires_streets.geojson');
-    if (!response.ok) {
-      console.log('Streets GeoJSON not found - click on map to see instructions');
-      return;
+    const [data, geojson] = await Promise.all([
+      loadJSON('./data/calles_buenos_aires_final.json'),
+      loadJSON('./data/buenos_aires_streets.geojson')
+    ]);
+    if (!data.streets?.length || !geojson.features?.length) {
+      throw new Error('Empty street dataset');
     }
 
-    const geojson = await response.json();
-
-    const streetNamesSet = new Set();
+    const match = StreetMatching.createMatcher(data.streets);
+    for (const { properties } of geojson.features) {
+      const name = properties.name;
+      if (name && !streetData.has(name)) streetData.set(name, match(name).street);
+    }
 
     streetsLayer = L.geoJSON(geojson, {
       style: {
@@ -309,39 +241,27 @@ async function loadStreetsGeoJSON() {
       onEachFeature: (feature, layer) => {
         const streetName = feature.properties.name;
         if (streetName) {
-          const normalizedName = normalizeStreetName(streetName);
-          const historyData = streetData[normalizedName];
-
-          // Track layers by street name for search/highlight
-          if (!streetLayers[streetName]) {
-            streetLayers[streetName] = [];
-          }
+          const historyData = streetData.get(streetName);
+          if (!streetLayers[streetName]) streetLayers[streetName] = [];
           streetLayers[streetName].push(layer);
-          streetNamesSet.add(streetName);
 
           if (historyData) {
             layer.setStyle({ color: CONFIG.COLORS.WITH_HISTORY, weight: 3 });
-            layer.on('click', () => {
-              selectStreet(streetName);
-            });
-            layer.bindTooltip(streetName, { sticky: true });
-          } else {
-            // Show tooltip for streets without history
-            layer.bindTooltip(`${streetName} (sin información histórica)`, { sticky: true });
-            layer.on('click', () => {
-              selectStreet(streetName);
-            });
           }
+          layer.on('click', () => selectStreet(streetName));
+          const label = historyData ? streetName : streetName + ' (sin información histórica)';
+          layer.bindTooltip(escapeHtml(label), { sticky: true });
         }
       }
     }).addTo(map);
 
     // Build searchable street list
-    allStreetNames = Array.from(streetNamesSet).sort();
+    allStreetNames = Array.from(streetData.keys()).sort();
     console.log(`Streets layer loaded with ${allStreetNames.length} unique names`);
 
     // Initialize search
     initSearch();
+    document.getElementById('search-input').disabled = false;
 
     // Check for street in URL (permalink)
     const urlStreet = getStreetFromURL();
@@ -355,8 +275,17 @@ async function loadStreetsGeoJSON() {
       }
     }
   } catch (error) {
-    console.log('Could not load streets GeoJSON:', error.message);
+    console.error('Error loading street data:', error);
+    showError('Error al cargar los datos de las calles. Por favor, recarga la página.');
+  } finally {
+    hideLoading();
   }
+}
+
+async function loadJSON(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(url + ' HTTP ' + response.status);
+  return response.json();
 }
 
 // Show message for streets without historical data
@@ -489,8 +418,7 @@ function showStreetInfo(street, streetName) {
 // Close the info panel
 function clearHighlightedStreet() {
   if (highlightedLayer && previousStreetName) {
-    const prevNormalized = normalizeStreetName(previousStreetName);
-    const hadHistory = !!streetData[prevNormalized];
+    const hadHistory = !!streetData.get(previousStreetName);
     highlightedLayer.forEach(layer => {
       layer.setStyle({
         color: hadHistory ? CONFIG.COLORS.WITH_HISTORY : CONFIG.COLORS.DEFAULT,
@@ -598,11 +526,11 @@ function updateSearchSelection(items) {
 
 function showSearchResults(query) {
   const results = document.getElementById('search-results');
-  const normalizedQuery = normalizeStreetName(query);
+  const normalizedQuery = StreetMatching.normalize(query).replace(/^AV /, 'AVENIDA ');
 
   // Filter streets matching the query
   const matches = allStreetNames.filter(name => {
-    const normalized = normalizeStreetName(name);
+    const normalized = StreetMatching.normalize(name);
     return normalized.includes(normalizedQuery);
   }).slice(0, CONFIG.MAX_SEARCH_RESULTS);
 
@@ -612,8 +540,7 @@ function showSearchResults(query) {
     results.innerHTML = '<div class="search-result-item" role="option">No se encontraron calles</div>';
   } else {
     results.innerHTML = matches.map((name, index) => {
-      const normalizedName = normalizeStreetName(name);
-      const hasHistory = !!streetData[normalizedName];
+      const hasHistory = !!streetData.get(name);
       return `
         <div class="search-result-item" data-street="${escapeHtml(name)}" role="option" aria-selected="false" id="search-option-${index}">
           <span class="street-name">${escapeHtml(name)}</span>
@@ -629,17 +556,7 @@ function showSearchResults(query) {
 let previousStreetName = null;
 
 function selectStreet(streetName, shouldUpdateURL = true) {
-  // Clear previous highlight
-  if (highlightedLayer && previousStreetName) {
-    const prevNormalized = normalizeStreetName(previousStreetName);
-    const hadHistory = !!streetData[prevNormalized];
-    highlightedLayer.forEach(layer => {
-      layer.setStyle({
-        color: hadHistory ? CONFIG.COLORS.WITH_HISTORY : CONFIG.COLORS.DEFAULT,
-        weight: hadHistory ? 3 : 2
-      });
-    });
-  }
+  clearHighlightedStreet();
 
   // Highlight selected street
   const layers = streetLayers[streetName];
@@ -662,8 +579,7 @@ function selectStreet(streetName, shouldUpdateURL = true) {
     map.fitBounds(bounds, { padding: CONFIG.MAP_PADDING, maxZoom: CONFIG.MAP_MAX_ZOOM });
 
     // Show info (with or without history)
-    const normalizedName = normalizeStreetName(streetName);
-    const historyData = streetData[normalizedName];
+    const historyData = streetData.get(streetName);
     if (historyData) {
       showStreetInfo(historyData, streetName);
     } else {

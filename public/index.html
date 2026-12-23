@@ -22,7 +22,7 @@
     <h1><a href="./" id="home-link">Calles de Buenos Aires</a></h1>
     <p><a href="#" id="about-link">Acerca de este proyecto</a></p>
     <div id="search-container">
-      <input type="text" id="search-input" placeholder="Buscar calle..." autocomplete="off" aria-label="Buscar calle" aria-controls="search-results" aria-autocomplete="list">
+      <input type="text" id="search-input" disabled placeholder="Buscar calle..." autocomplete="off" aria-label="Buscar calle" aria-controls="search-results" aria-autocomplete="list">
       <div id="search-results" role="listbox" aria-label="Resultados de búsqueda"></div>
     </div>
   </header>
@@ -45,7 +45,7 @@
       <h3>Datos técnicos</h3>
       <ul>
         <li>2.072 calles documentadas con su historia</li>
-        <li>180 calles enriquecidas con información de Wikipedia</li>
+        <li>Algunas calles incluyen información adicional de Wikipedia</li>
         <li>Geometría de calles obtenida de OpenStreetMap</li>
         <li>Las calles en <span style="color: #38a169; font-weight: bold;">verde</span> tienen información histórica disponible</li>
       </ul>
@@ -60,6 +60,7 @@
     </div>
   </div>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="street-matching.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

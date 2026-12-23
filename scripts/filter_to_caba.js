@@ -5,14 +5,16 @@
 
 const fs = require('fs');
 const path = require('path');
+const { streetsFile, publicStreetsFile, replaceFiles, validateCoverage } = require('./data_files');
 
 // Use Nominatim to get CABA boundary as proper GeoJSON
 const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search?q=Ciudad+Autonoma+de+Buenos+Aires&format=geojson&polygon_geojson=1&limit=1';
 
-async function fetchCABABoundary() {
+async function fetchCABABoundary(request) {
   console.log('Fetching CABA boundary from Nominatim...');
 
-  const response = await fetch(NOMINATIM_URL, {
+  const response = await request(NOMINATIM_URL, {
+    signal: AbortSignal.timeout(30000),
     headers: { 'User-Agent': 'CallesDeBuenosAires/1.0' }
   });
 
@@ -43,7 +45,14 @@ async function fetchCABABoundary() {
     throw new Error(`Unexpected geometry type: ${geometry.type}`);
   }
 
-  console.log(`Boundary has ${coordinates.length} points`);
+  const [x, y] = coordinates[0];
+  const [lastX, lastY] = coordinates.at(-1);
+  if (coordinates.length < 4 || x !== lastX || y !== lastY ||
+      !coordinates.every(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat) &&
+        lon > -58.6 && lon < -58.2 && lat > -34.8 && lat < -34.4) ||
+      !pointInPolygon([-58.3816, -34.6037], coordinates)) {
+    throw new Error('Invalid CABA boundary');
+  }
   return coordinates;
 }
 
@@ -75,52 +84,46 @@ function lineIntersectsPolygon(lineCoords, polygon) {
   return false;
 }
 
-async function filterStreets() {
-  // Get CABA boundary
-  const boundary = await fetchCABABoundary();
+async function filterStreets({
+  request = fetch,
+  input = streetsFile,
+  output = publicStreetsFile,
+  boundaryFile = path.join(__dirname, '../data/caba_boundary.geojson')
+} = {}) {
+  const boundary = await fetchCABABoundary(request);
+  const streets = JSON.parse(fs.readFileSync(input, 'utf8'));
+  const ways = new Map();
+  for (const feature of streets.features) {
+    const { id, name } = feature.properties;
+    const { type, coordinates } = feature.geometry;
+    if (!Number.isSafeInteger(id) || !name?.trim() || type !== 'LineString' ||
+        coordinates.length < 2 || !coordinates.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y))) {
+      throw new Error('Malformed street geometry');
+    }
+    if (lineIntersectsPolygon(coordinates, boundary)) ways.set(id, feature);
+  }
 
-  // Save boundary for reference
+  const features = Array.from(ways.values());
+  validateCoverage(features, output);
+  const filtered = JSON.stringify({ type: 'FeatureCollection', features });
   const boundaryGeoJSON = {
     type: 'Feature',
     properties: { name: 'Ciudad Autónoma de Buenos Aires' },
     geometry: { type: 'Polygon', coordinates: [boundary] }
   };
-
-  const boundaryPath = path.join(__dirname, '..', 'data', 'caba_boundary.geojson');
-  fs.writeFileSync(boundaryPath, JSON.stringify(boundaryGeoJSON, null, 2));
-  console.log(`Saved boundary to ${boundaryPath}`);
-
-  // Load streets
-  const streetsPath = path.join(__dirname, '..', 'data', 'buenos_aires_streets.geojson');
-  const streets = JSON.parse(fs.readFileSync(streetsPath, 'utf8'));
-
-  console.log(`\nFiltering ${streets.features.length} street segments...`);
-
-  // Filter to only streets inside CABA
-  const filteredFeatures = streets.features.filter(feature => {
-    const coords = feature.geometry.coordinates;
-    return lineIntersectsPolygon(coords, boundary);
-  });
-
-  console.log(`Kept ${filteredFeatures.length} segments inside CABA`);
-
-  // Save filtered streets
-  const filtered = {
-    type: 'FeatureCollection',
-    features: filteredFeatures
-  };
-
-  fs.writeFileSync(streetsPath, JSON.stringify(filtered));
-  console.log(`Updated ${streetsPath}`);
-
-  // Also update public/data
-  const publicPath = path.join(__dirname, '..', 'public', 'data', 'buenos_aires_streets.geojson');
-  fs.writeFileSync(publicPath, JSON.stringify(filtered));
-  console.log(`Updated ${publicPath}`);
-
-  // Stats
-  const uniqueNames = new Set(filteredFeatures.map(f => f.properties.name).filter(Boolean));
-  console.log(`\nUnique street names: ${uniqueNames.size}`);
+  replaceFiles([
+    [boundaryFile, JSON.stringify(boundaryGeoJSON, null, 2)],
+    [input, filtered],
+    [output, filtered]
+  ]);
+  console.log('Saved ' + features.length + ' unique street segments inside CABA');
 }
 
-filterStreets().catch(console.error);
+if (require.main === module) {
+  filterStreets().catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { filterStreets };
