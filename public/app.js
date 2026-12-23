@@ -4,7 +4,6 @@
 const CONFIG = {
   MIN_SEARCH_LENGTH: 2,
   MAX_SEARCH_RESULTS: 10,
-  DEBOUNCE_MS: 200,
   MAP_CENTER: [-34.6037, -58.3816],
   MAP_DEFAULT_ZOOM: 13,
   MAP_MAX_ZOOM: 16,
@@ -25,12 +24,15 @@ const CONFIG = {
 };
 
 let map;
-const streetData = new Map();
-let streetsLayer;
-const streetLayers = Object.create(null); // Map street names to their layers for highlighting
-let allStreetNames = []; // For search
-let highlightedLayer = null;
-let searchSelectedIndex = -1; // For keyboard navigation
+const streets = new Map();
+let searchIndex = [];
+let selectedStreet = null;
+let panelOpener = null;
+const panel = document.getElementById('info-panel');
+const aboutModal = document.getElementById('about-modal');
+const input = document.getElementById('search-input');
+const results = document.getElementById('search-results');
+const searchStatus = document.getElementById('search-status');
 let locationMarker = null; // For geolocation
 
 // URL/Permalink utilities
@@ -40,19 +42,23 @@ function getStreetFromURL() {
 }
 
 function updateURL(streetName) {
+  const current = getStreetFromURL();
+  if (current?.toLowerCase() === streetName.toLowerCase()) return;
   const url = new URL(window.location);
-  if (streetName) {
-    url.searchParams.set('street', streetName);
-  } else {
-    url.searchParams.delete('street');
-  }
-  history.pushState({ street: streetName }, '', url);
+  url.searchParams.set('street', streetName);
+  history.pushState({ fromMap: !current }, '', url);
 }
 
 function clearURLStreet() {
+  if (!getStreetFromURL()) return;
+  // Reuse the preceding map view when we created this entry from it.
+  if (history.state?.fromMap) {
+    history.back();
+    return;
+  }
   const url = new URL(window.location);
   url.searchParams.delete('street');
-  history.pushState({}, '', url);
+  history.replaceState(null, '', url);
 }
 
 // Escape HTML to prevent XSS
@@ -83,19 +89,6 @@ function showError(message) {
   }
 }
 
-// Debounce function for search
-function debounce(func, wait) {
-  let timeout;
-  return function executedFunction(...args) {
-    const later = () => {
-      clearTimeout(timeout);
-      func(...args);
-    };
-    clearTimeout(timeout);
-    timeout = setTimeout(later, wait);
-  };
-}
-
 // Geolocation functions
 function isWithinBuenosAires(lat, lng) {
   return lat >= CONFIG.BOUNDS.SOUTH && lat <= CONFIG.BOUNDS.NORTH &&
@@ -113,10 +106,9 @@ function initGeolocation() {
     options: { position: 'topleft' },
     onAdd: function() {
       const container = L.DomUtil.create('div', 'leaflet-bar leaflet-control');
-      const button = L.DomUtil.create('a', 'geolocation-button', container);
-      button.href = '#';
+      const button = L.DomUtil.create('button', 'geolocation-button', container);
+      button.type = 'button';
       button.title = 'Mi ubicación';
-      button.setAttribute('role', 'button');
       button.setAttribute('aria-label', 'Centrar mapa en mi ubicación');
       button.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 8c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm8.94 3A8.994 8.994 0 0 0 13 3.06V1h-2v2.06A8.994 8.994 0 0 0 3.06 11H1v2h2.06A8.994 8.994 0 0 0 11 20.94V23h2v-2.06A8.994 8.994 0 0 0 20.94 13H23v-2h-2.06zM12 19c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z"/></svg>';
 
@@ -191,6 +183,7 @@ function showLocationMessage(message) {
   // Create a temporary notification
   const notification = document.createElement('div');
   notification.className = 'location-notification';
+  notification.setAttribute('role', 'status');
   notification.textContent = message;
   document.body.appendChild(notification);
 
@@ -202,7 +195,7 @@ function showLocationMessage(message) {
 
 // Initialize the map centered on Buenos Aires
 function initMap() {
-  map = L.map('map').setView(CONFIG.MAP_CENTER, CONFIG.MAP_DEFAULT_ZOOM);
+  map = L.map('map', { preferCanvas: true }).setView(CONFIG.MAP_CENTER, CONFIG.MAP_DEFAULT_ZOOM);
 
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
@@ -227,53 +220,36 @@ async function loadStreetData() {
     }
 
     const match = StreetMatching.createMatcher(data.streets);
-    for (const { properties } of geojson.features) {
+    // A multiline polyline keeps each segment disconnected while sharing
+    // styling, hit testing, bounds and one tooltip across the whole street.
+    const segments = new Map();
+    for (const { properties, geometry } of geojson.features) {
       const name = properties.name;
-      if (name && !streetData.has(name)) streetData.set(name, match(name).street);
+      if (!name) continue;
+      if (!segments.has(name)) segments.set(name, []);
+      segments.get(name).push(L.GeoJSON.coordsToLatLngs(geometry.coordinates));
     }
 
-    streetsLayer = L.geoJSON(geojson, {
-      style: {
-        color: CONFIG.COLORS.DEFAULT,
-        weight: 2,
+    for (const [name, lines] of segments) {
+      const historyData = match(name).street;
+      const style = {
+        color: historyData ? CONFIG.COLORS.WITH_HISTORY : CONFIG.COLORS.DEFAULT,
+        weight: historyData ? 3 : 2,
         opacity: 0.7
-      },
-      onEachFeature: (feature, layer) => {
-        const streetName = feature.properties.name;
-        if (streetName) {
-          const historyData = streetData.get(streetName);
-          if (!streetLayers[streetName]) streetLayers[streetName] = [];
-          streetLayers[streetName].push(layer);
-
-          if (historyData) {
-            layer.setStyle({ color: CONFIG.COLORS.WITH_HISTORY, weight: 3 });
-          }
-          layer.on('click', () => selectStreet(streetName));
-          const label = historyData ? streetName : streetName + ' (sin información histórica)';
-          layer.bindTooltip(escapeHtml(label), { sticky: true });
-        }
-      }
-    }).addTo(map);
-
-    // Build searchable street list
-    allStreetNames = Array.from(streetData.keys()).sort();
-    console.log(`Streets layer loaded with ${allStreetNames.length} unique names`);
-
-    // Initialize search
-    initSearch();
-    document.getElementById('search-input').disabled = false;
-
-    // Check for street in URL (permalink)
-    const urlStreet = getStreetFromURL();
-    if (urlStreet) {
-      // Find the matching street name (case-insensitive)
-      const matchedStreet = allStreetNames.find(name =>
-        name.toLowerCase() === urlStreet.toLowerCase()
-      );
-      if (matchedStreet) {
-        selectStreet(matchedStreet, false); // Don't update URL since we're loading from it
-      }
+      };
+      const layer = L.polyline(lines, style).addTo(map);
+      layer.on('click', () => selectStreet(name, map.getContainer()));
+      const label = historyData ? name : name + ' (sin información histórica)';
+      layer.bindTooltip(escapeHtml(label), { sticky: true });
+      streets.set(name, { layer, style, historyData });
     }
+
+    searchIndex = Array.from(streets.keys()).sort().map(name => ({
+      name, normalized: StreetMatching.normalize(name)
+    }));
+    initSearch();
+    input.disabled = false;
+    restoreStreetFromURL();
   } catch (error) {
     console.error('Error loading street data:', error);
     showError('Error al cargar los datos de las calles. Por favor, recarga la página.');
@@ -290,7 +266,6 @@ async function loadJSON(url) {
 
 // Show message for streets without historical data
 function showNoHistoryMessage(streetName) {
-  const panel = document.getElementById('info-panel');
   const nameEl = document.getElementById('street-name');
   const historyEl = document.getElementById('street-history');
 
@@ -304,9 +279,6 @@ function showNoHistoryMessage(streetName) {
     </div>
     ${createShareButton(streetName)}
   `;
-  panel.classList.remove('hidden');
-  panel.focus();
-  attachShareHandler();
 }
 
 // Create share button HTML
@@ -353,7 +325,6 @@ function attachShareHandler() {
 
 // Show street information in the panel
 function showStreetInfo(street, streetName) {
-  const panel = document.getElementById('info-panel');
   const nameEl = document.getElementById('street-name');
   const historyEl = document.getElementById('street-history');
 
@@ -410,137 +381,40 @@ function showStreetInfo(street, streetName) {
   html += createShareButton(streetName || street.current_name);
 
   historyEl.innerHTML = html;
-  panel.classList.remove('hidden');
-  panel.focus();
-  attachShareHandler();
-}
-
-// Close the info panel
-function clearHighlightedStreet() {
-  if (highlightedLayer && previousStreetName) {
-    const hadHistory = !!streetData.get(previousStreetName);
-    highlightedLayer.forEach(layer => {
-      layer.setStyle({
-        color: hadHistory ? CONFIG.COLORS.WITH_HISTORY : CONFIG.COLORS.DEFAULT,
-        weight: hadHistory ? 3 : 2
-      });
-    });
-    highlightedLayer = null;
-    previousStreetName = null;
-  }
-}
-
-function closePanel({ shouldUpdateUrl = true } = {}) {
-  document.getElementById('info-panel').classList.add('hidden');
-  clearHighlightedStreet();
-  if (shouldUpdateUrl) {
-    clearURLStreet();
-  }
 }
 
 function hideLoading() {
   document.getElementById('loading').classList.add('hidden');
 }
 
-// Search functionality
-function initSearch() {
-  const input = document.getElementById('search-input');
-  const results = document.getElementById('search-results');
-
-  // Debounced search handler
-  const debouncedSearch = debounce((query) => {
-    if (query.length < CONFIG.MIN_SEARCH_LENGTH) {
-      results.classList.remove('visible');
-      return;
-    }
-    showSearchResults(query);
-  }, CONFIG.DEBOUNCE_MS);
-
-  input.addEventListener('input', (e) => {
-    searchSelectedIndex = -1;
-    debouncedSearch(e.target.value.trim());
-  });
-
-  input.addEventListener('focus', () => {
-    if (input.value.trim().length >= CONFIG.MIN_SEARCH_LENGTH) {
-      results.classList.add('visible');
-    }
-  });
-
-  // Keyboard navigation for search results
-  input.addEventListener('keydown', (e) => {
-    const items = results.querySelectorAll('.search-result-item[data-street]');
-    if (items.length === 0) return;
-
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      searchSelectedIndex = Math.min(searchSelectedIndex + 1, items.length - 1);
-      updateSearchSelection(items);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      searchSelectedIndex = Math.max(searchSelectedIndex - 1, -1);
-      updateSearchSelection(items);
-    } else if (e.key === 'Enter' && searchSelectedIndex >= 0) {
-      e.preventDefault();
-      const streetName = items[searchSelectedIndex].dataset.street;
-      selectStreet(streetName);
-      results.classList.remove('visible');
-      input.value = streetName;
-      searchSelectedIndex = -1;
-    }
-  });
-
-  // Event delegation for search results (fixes memory leak)
-  results.addEventListener('click', (e) => {
-    const item = e.target.closest('.search-result-item[data-street]');
-    if (item) {
-      const streetName = item.dataset.street;
-      selectStreet(streetName);
-      results.classList.remove('visible');
-      input.value = streetName;
-    }
-  });
-
-  // Hide results when clicking outside
-  document.addEventListener('click', (e) => {
-    if (!e.target.closest('#search-container')) {
-      results.classList.remove('visible');
-      searchSelectedIndex = -1;
-    }
-  });
-}
-
-// Update visual selection in search results
-function updateSearchSelection(items) {
-  items.forEach((item, index) => {
-    if (index === searchSelectedIndex) {
-      item.classList.add('selected');
-      item.setAttribute('aria-selected', 'true');
-      item.scrollIntoView({ block: 'nearest' });
-    } else {
-      item.classList.remove('selected');
-      item.setAttribute('aria-selected', 'false');
-    }
-  });
+function hideSearchResults() {
+  results.classList.remove('visible');
+  input.setAttribute('aria-expanded', 'false');
+  input.removeAttribute('aria-activedescendant');
+  searchStatus.textContent = '';
+  results.replaceChildren();
 }
 
 function showSearchResults(query) {
-  const results = document.getElementById('search-results');
   const normalizedQuery = StreetMatching.normalize(query).replace(/^AV /, 'AVENIDA ');
+  if (normalizedQuery.length < CONFIG.MIN_SEARCH_LENGTH) {
+    hideSearchResults();
+    return;
+  }
 
-  // Filter streets matching the query
-  const matches = allStreetNames.filter(name => {
-    const normalized = StreetMatching.normalize(name);
-    return normalized.includes(normalizedQuery);
-  }).slice(0, CONFIG.MAX_SEARCH_RESULTS);
+  const matches = [];
+  for (const { name, normalized } of searchIndex) {
+    if (normalized.includes(normalizedQuery)) matches.push(name);
+    if (matches.length === CONFIG.MAX_SEARCH_RESULTS) break;
+  }
 
-  searchSelectedIndex = -1;
-
-  if (matches.length === 0) {
-    results.innerHTML = '<div class="search-result-item" role="option">No se encontraron calles</div>';
+  input.removeAttribute('aria-activedescendant');
+  if (!matches.length) {
+    results.innerHTML = '<div class="search-result-item" role="presentation">No se encontraron calles</div>';
+    searchStatus.textContent = 'No se encontraron calles';
   } else {
     results.innerHTML = matches.map((name, index) => {
-      const hasHistory = !!streetData.get(name);
+      const hasHistory = !!streets.get(name).historyData;
       return `
         <div class="search-result-item" data-street="${escapeHtml(name)}" role="option" aria-selected="false" id="search-option-${index}">
           <span class="street-name">${escapeHtml(name)}</span>
@@ -548,121 +422,121 @@ function showSearchResults(query) {
         </div>
       `;
     }).join('');
+    searchStatus.textContent = matches.length === 1 ? '1 sugerencia' : matches.length + ' sugerencias';
   }
-
+  results.scrollTop = 0;
   results.classList.add('visible');
+  input.setAttribute('aria-expanded', 'true');
 }
 
-let previousStreetName = null;
+function initSearch() {
+  input.addEventListener('input', () => showSearchResults(input.value));
+  input.addEventListener('click', () => {
+    if (!results.classList.contains('visible')) showSearchResults(input.value);
+  });
+  input.addEventListener('blur', hideSearchResults);
 
-function selectStreet(streetName, shouldUpdateURL = true) {
+  input.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    const { key } = event;
+    const open = results.classList.contains('visible');
+    if (key === 'Enter' && open) {
+      const item = results.querySelector('[aria-selected="true"]') || results.querySelector('[role="option"]');
+      if (item) {
+        event.preventDefault();
+        selectStreet(item.dataset.street, input);
+      }
+      return;
+    }
+    if (key !== 'ArrowDown' && key !== 'ArrowUp') return;
+    if (!open) showSearchResults(input.value);
+    const items = results.querySelectorAll('[role="option"]');
+    if (!items.length) return;
+    event.preventDefault();
+    const current = results.querySelector('[aria-selected="true"]');
+    const next = key === 'ArrowDown'
+      ? current?.nextElementSibling || items[0]
+      : current?.previousElementSibling || items[items.length - 1];
+    current?.setAttribute('aria-selected', 'false');
+    next.setAttribute('aria-selected', 'true');
+    input.setAttribute('aria-activedescendant', next.id);
+    next.scrollIntoView({ block: 'nearest' });
+  });
+
+  // Keep focus in the combobox until the click selects its option.
+  results.addEventListener('mousedown', event => event.preventDefault());
+  results.addEventListener('click', event => {
+    const item = event.target.closest('[role="option"]');
+    if (item) selectStreet(item.dataset.street, input);
+  });
+}
+
+function clearHighlightedStreet() {
+  if (selectedStreet) {
+    selectedStreet.layer.setStyle(selectedStreet.style);
+    selectedStreet = null;
+  }
+}
+
+function selectStreet(name, opener) {
+  const street = streets.get(name);
+  if (!street) return;
+  hideSearchResults();
   clearHighlightedStreet();
+  selectedStreet = street;
+  panelOpener = opener || input;
+  input.value = name;
+  if (opener) updateURL(name);
 
-  // Highlight selected street
-  const layers = streetLayers[streetName];
-  if (layers && layers.length > 0) {
-    // Calculate bounds of all segments
-    const bounds = L.latLngBounds();
-    layers.forEach(layer => {
-      layer.setStyle({ color: CONFIG.COLORS.HIGHLIGHT, weight: 5 });
-      bounds.extend(layer.getBounds());
-    });
-    highlightedLayer = layers;
-    previousStreetName = streetName;
-
-    // Update URL for sharing
-    if (shouldUpdateURL) {
-      updateURL(streetName);
-    }
-
-    // Zoom to street
-    map.fitBounds(bounds, { padding: CONFIG.MAP_PADDING, maxZoom: CONFIG.MAP_MAX_ZOOM });
-
-    // Show info (with or without history)
-    const historyData = streetData.get(streetName);
-    if (historyData) {
-      showStreetInfo(historyData, streetName);
-    } else {
-      showNoHistoryMessage(streetName);
-    }
-  }
+  street.layer.setStyle({ color: CONFIG.COLORS.HIGHLIGHT, weight: 5 });
+  map.fitBounds(street.layer.getBounds(), { padding: CONFIG.MAP_PADDING, maxZoom: CONFIG.MAP_MAX_ZOOM });
+  if (street.historyData) showStreetInfo(street.historyData, name);
+  else showNoHistoryMessage(name);
+  attachShareHandler();
+  panel.inert = false;
+  panel.classList.remove('hidden');
+  panel.scrollTop = 0;
+  if (!aboutModal.open) panel.focus({ preventScroll: true });
 }
 
-// Event listeners
-document.getElementById('close-panel').addEventListener('click', closePanel);
-
-// Track element that opened modal for focus restoration
-let previouslyFocusedElement = null;
-
-// About modal
-document.getElementById('about-link').addEventListener('click', (e) => {
-  e.preventDefault();
-  previouslyFocusedElement = document.activeElement;
-  const modal = document.getElementById('about-modal');
-  modal.classList.remove('hidden');
-  document.getElementById('close-about').focus();
-});
-
-function closeAboutModal() {
-  document.getElementById('about-modal').classList.add('hidden');
-  if (previouslyFocusedElement) {
-    previouslyFocusedElement.focus();
-    previouslyFocusedElement = null;
-  }
+function closePanel(updateHistory = true) {
+  if (!selectedStreet) return;
+  const restoreFocus = panel.contains(document.activeElement);
+  panel.inert = true;
+  panel.classList.add('hidden');
+  clearHighlightedStreet();
+  if (restoreFocus) panelOpener.focus({ preventScroll: true });
+  if (updateHistory) clearURLStreet();
 }
 
-document.getElementById('close-about').addEventListener('click', closeAboutModal);
+function restoreStreetFromURL() {
+  const name = getStreetFromURL()?.toLowerCase();
+  const match = name && searchIndex.find(entry => entry.name.toLowerCase() === name);
+  if (match) selectStreet(match.name);
+  else closePanel(false);
+}
 
-document.getElementById('about-modal').addEventListener('click', (e) => {
-  if (e.target.id === 'about-modal') {
-    closeAboutModal();
-  }
+document.getElementById('close-panel').addEventListener('click', () => closePanel());
+document.getElementById('about-link').addEventListener('click', event => {
+  event.preventDefault();
+  aboutModal.showModal();
+});
+document.getElementById('close-about').addEventListener('click', () => aboutModal.close());
+aboutModal.addEventListener('click', event => {
+  if (event.target === aboutModal) aboutModal.close();
 });
 
-// Focus trap for about modal
-document.getElementById('about-content').addEventListener('keydown', (e) => {
-  if (e.key === 'Tab') {
-    const focusableElements = document.getElementById('about-content').querySelectorAll(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-    );
-    const firstElement = focusableElements[0];
-    const lastElement = focusableElements[focusableElements.length - 1];
-
-    if (e.shiftKey && document.activeElement === firstElement) {
-      e.preventDefault();
-      lastElement.focus();
-    } else if (!e.shiftKey && document.activeElement === lastElement) {
-      e.preventDefault();
-      firstElement.focus();
-    }
-  }
-});
-
-// Close panels with Escape key
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
+document.addEventListener('keydown', event => {
+  // The browser handles Escape and focus restoration for the modal dialog.
+  if (event.key !== 'Escape' || event.repeat || event.isComposing || event.defaultPrevented || aboutModal.open) return;
+  if (results.classList.contains('visible')) {
+    event.preventDefault();
+    hideSearchResults();
+  } else if (selectedStreet) {
+    event.preventDefault();
     closePanel();
-    if (!document.getElementById('about-modal').classList.contains('hidden')) {
-      closeAboutModal();
-    }
   }
 });
 
-// Handle browser back/forward navigation
-window.addEventListener('popstate', (event) => {
-  const streetName = event.state?.street || getStreetFromURL();
-  if (streetName) {
-    const matchedStreet = allStreetNames.find(name =>
-      name.toLowerCase() === streetName.toLowerCase()
-    );
-    if (matchedStreet) {
-      selectStreet(matchedStreet, false);
-    }
-  } else {
-    // No street in URL, close panel and clear highlight
-    closePanel({ shouldUpdateUrl: false });
-  }
-});
-
-// Initialize
+window.addEventListener('popstate', restoreStreetFromURL);
 initMap();

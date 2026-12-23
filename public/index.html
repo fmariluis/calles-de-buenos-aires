@@ -20,23 +20,24 @@
 <body>
   <header id="title-bar">
     <h1><a href="./" id="home-link">Calles de Buenos Aires</a></h1>
-    <p><a href="#" id="about-link">Acerca de este proyecto</a></p>
+    <p><a href="#" id="about-link" aria-haspopup="dialog">Acerca de este proyecto</a></p>
     <div id="search-container">
-      <input type="text" id="search-input" disabled placeholder="Buscar calle..." autocomplete="off" aria-label="Buscar calle" aria-controls="search-results" aria-autocomplete="list">
+      <input type="text" id="search-input" disabled placeholder="Buscar calle..." autocomplete="off" aria-label="Buscar calle" aria-controls="search-results" role="combobox" aria-autocomplete="list" aria-expanded="false">
       <div id="search-results" role="listbox" aria-label="Resultados de búsqueda"></div>
+      <span id="search-status" role="status"></span>
     </div>
   </header>
-  <div id="map"></div>
-  <div id="info-panel" class="hidden" role="dialog" aria-labelledby="street-name" aria-modal="false" tabindex="-1">
+  <div id="map" role="region" aria-label="Mapa de calles de Buenos Aires"></div>
+  <div id="info-panel" class="hidden" inert role="dialog" aria-labelledby="street-name" aria-modal="false" tabindex="-1">
     <button id="close-panel" aria-label="Cerrar panel">&times;</button>
     <h2 id="street-name"></h2>
     <div id="street-history"></div>
   </div>
   <div id="loading">Cargando mapa...</div>
-  <div id="error-message" class="hidden"></div>
-  <div id="about-modal" class="hidden" role="dialog" aria-labelledby="about-title" aria-modal="true">
+  <div id="error-message" role="alert" class="hidden"></div>
+  <dialog id="about-modal" aria-labelledby="about-title">
     <div id="about-content">
-      <button id="close-about" aria-label="Cerrar">&times;</button>
+      <button id="close-about" aria-label="Cerrar" autofocus>&times;</button>
       <h2 id="about-title">Acerca de este proyecto</h2>
 
       <h3>Fuente de datos</h3>
@@ -58,7 +59,7 @@
       <p>Errores? Comentarios? → <a href="mailto:buenosaires@quince.ar">buenosaires@quince.ar</a></p>
       </div>
     </div>
-  </div>
+  </dialog>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="street-matching.js"></script>
   <script src="app.js"></script>
