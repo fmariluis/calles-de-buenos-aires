@@ -26,7 +26,10 @@ async function fetchCABABoundary(request) {
     throw new Error('CABA boundary not found');
   }
 
-  const geometry = data.features[0].geometry;
+  return boundaryRing(data.features[0].geometry);
+}
+
+function boundaryRing(geometry) {
 
   // Handle both Polygon and MultiPolygon
   let coordinates;
@@ -84,6 +87,26 @@ function lineIntersectsPolygon(lineCoords, polygon) {
   return false;
 }
 
+function filteredFeatures(streets, boundary) {
+  if (streets.type !== 'FeatureCollection' || !Array.isArray(streets.features)) {
+    throw new Error('Expected a GeoJSON street collection');
+  }
+  const ways = new Map();
+  for (const feature of streets.features) {
+    const { id, name } = feature.properties;
+    const { type, coordinates } = feature.geometry;
+    if (feature.type !== 'Feature' || !Number.isSafeInteger(id) || id <= 0 || !name?.trim() ||
+        !Array.isArray(coordinates) || type !== 'LineString' ||
+        coordinates.length < 2 || !coordinates.every(([x, y]) =>
+          Number.isFinite(x) && Math.abs(x) <= 180 && Number.isFinite(y) && Math.abs(y) <= 90)) {
+      throw new Error('Malformed street geometry');
+    }
+    if (lineIntersectsPolygon(coordinates, boundary)) ways.set(id, feature);
+  }
+
+  return Array.from(ways.values());
+}
+
 async function filterStreets({
   request = fetch,
   input = streetsFile,
@@ -92,18 +115,7 @@ async function filterStreets({
 } = {}) {
   const boundary = await fetchCABABoundary(request);
   const streets = JSON.parse(fs.readFileSync(input, 'utf8'));
-  const ways = new Map();
-  for (const feature of streets.features) {
-    const { id, name } = feature.properties;
-    const { type, coordinates } = feature.geometry;
-    if (!Number.isSafeInteger(id) || !name?.trim() || type !== 'LineString' ||
-        coordinates.length < 2 || !coordinates.every(([x, y]) => Number.isFinite(x) && Number.isFinite(y))) {
-      throw new Error('Malformed street geometry');
-    }
-    if (lineIntersectsPolygon(coordinates, boundary)) ways.set(id, feature);
-  }
-
-  const features = Array.from(ways.values());
+  const features = filteredFeatures(streets, boundary);
   validateCoverage(features, output);
   const filtered = JSON.stringify({ type: 'FeatureCollection', features });
   const boundaryGeoJSON = {
@@ -126,4 +138,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { filterStreets };
+module.exports = { boundaryRing, filteredFeatures, filterStreets };

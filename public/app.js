@@ -61,12 +61,11 @@ function clearURLStreet() {
   history.replaceState(null, '', url);
 }
 
-// Escape HTML to prevent XSS
-function escapeHtml(text) {
-  if (!text) return '';
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML.replace(/"/g, '&quot;');
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
 }
 
 // Validate Wikipedia URLs
@@ -74,7 +73,8 @@ function isValidWikipediaUrl(url) {
   if (!url) return false;
   try {
     const parsed = new URL(url);
-    return parsed.origin === 'https://es.wikipedia.org' && parsed.pathname.startsWith('/wiki/');
+    return parsed.protocol === 'https:' && parsed.host === 'es.wikipedia.org' &&
+      !parsed.username && !parsed.password && parsed.pathname.startsWith('/wiki/');
   } catch {
     return false;
   }
@@ -110,7 +110,7 @@ function initGeolocation() {
       button.type = 'button';
       button.title = 'Mi ubicación';
       button.setAttribute('aria-label', 'Centrar mapa en mi ubicación');
-      button.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M12 8c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm8.94 3A8.994 8.994 0 0 0 13 3.06V1h-2v2.06A8.994 8.994 0 0 0 3.06 11H1v2h2.06A8.994 8.994 0 0 0 11 20.94V23h2v-2.06A8.994 8.994 0 0 0 20.94 13H23v-2h-2.06zM12 19c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z"/></svg>';
+      button.append(document.getElementById('location-icon').content.cloneNode(true));
 
       L.DomEvent.on(button, 'click', function(e) {
         L.DomEvent.preventDefault(e);
@@ -135,7 +135,7 @@ function locateUser() {
       const { latitude, longitude } = position.coords;
 
       if (!isWithinBuenosAires(latitude, longitude)) {
-        showLocationMessage('Tu ubicación está fuera de Buenos Aires');
+        showNotification('Tu ubicación está fuera de Buenos Aires');
         return;
       }
 
@@ -173,16 +173,16 @@ function locateUser() {
         default:
           message = 'Error al obtener ubicación';
       }
-      showLocationMessage(message);
+      showNotification(message);
     },
     { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
   );
 }
 
-function showLocationMessage(message) {
+function showNotification(message) {
   // Create a temporary notification
   const notification = document.createElement('div');
-  notification.className = 'location-notification';
+  notification.className = 'notification';
   notification.setAttribute('role', 'status');
   notification.textContent = message;
   document.body.appendChild(notification);
@@ -240,7 +240,7 @@ async function loadStreetData() {
       const layer = L.polyline(lines, style).addTo(map);
       layer.on('click', () => selectStreet(name, map.getContainer()));
       const label = historyData ? name : name + ' (sin información histórica)';
-      layer.bindTooltip(escapeHtml(label), { sticky: true });
+      layer.bindTooltip(element('span', null, label), { sticky: true });
       streets.set(name, { layer, style, historyData });
     }
 
@@ -264,123 +264,56 @@ async function loadJSON(url) {
   return response.json();
 }
 
-// Show message for streets without historical data
-function showNoHistoryMessage(streetName) {
-  const nameEl = document.getElementById('street-name');
-  const historyEl = document.getElementById('street-history');
-
-  nameEl.textContent = streetName;
-  historyEl.innerHTML = `
-    <div class="section">
-      <p class="no-history-message">No hay información histórica disponible para esta calle en nuestra base de datos.</p>
-      <p style="margin-top: 10px; font-size: 0.9rem; color: #666;">
-        Las calles en <span style="color: ${CONFIG.COLORS.WITH_HISTORY}; font-weight: bold;">verde</span> tienen información histórica.
-      </p>
-    </div>
-    ${createShareButton(streetName)}
-  `;
-}
-
-// Create share button HTML
-function createShareButton(streetName) {
-  return `
-    <div class="share-section">
-      <button class="share-button" data-street="${escapeHtml(streetName)}" aria-label="Copiar enlace para compartir">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-          <path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z"/>
-        </svg>
-        Compartir
-      </button>
-    </div>
-  `;
-}
-
-// Attach share button click handler
-function attachShareHandler() {
-  const shareBtn = document.querySelector('.share-button');
-  if (shareBtn) {
-    shareBtn.addEventListener('click', async () => {
-      const url = window.location.href;
-      try {
-        if (navigator.share) {
-          await navigator.share({ title: document.title, url });
-        } else {
-          await navigator.clipboard.writeText(url);
-          shareBtn.textContent = '¡Enlace copiado!';
-          setTimeout(() => {
-            shareBtn.innerHTML = `
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                <path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z"/>
-              </svg>
-              Compartir
-            `;
-          }, 2000);
-        }
-      } catch (err) {
-        console.error('Error sharing:', err);
-      }
-    });
+async function shareStreet() {
+  const url = window.location.href;
+  try {
+    if (navigator.share) {
+      await navigator.share({ title: document.title, url });
+    } else {
+      await navigator.clipboard.writeText(url);
+      showNotification('¡Enlace copiado!');
+    }
+  } catch (error) {
+    if (error.name !== 'AbortError') showNotification('No se pudo compartir el enlace.');
   }
 }
 
-// Show street information in the panel
-function showStreetInfo(street, streetName) {
-  const nameEl = document.getElementById('street-name');
-  const historyEl = document.getElementById('street-history');
+function showStreetInfo(street, name) {
+  document.getElementById('street-name').textContent = street?.current_name || name;
+  document.getElementById('no-history').hidden = !!street;
+  const content = document.getElementById('street-history');
+  content.replaceChildren();
+  if (!street) return;
 
-  nameEl.textContent = street.current_name;
-
-  let html = '';
-
-  // Description
-  if (street.description) {
-    html += `<div class="section">
-      <div class="section-title">Historia</div>
-      <p>${escapeHtml(street.description)}</p>
-    </div>`;
+  function section(title, className = '') {
+    const block = element('section', 'section ' + className);
+    block.append(element('h3', 'section-title', title));
+    content.append(block);
+    return block;
   }
 
-  // Legal basis
-  if (street.legal_basis) {
-    html += `<div class="section">
-      <div class="section-title">Base legal</div>
-      <p>${escapeHtml(street.legal_basis)}</p>
-    </div>`;
-  }
+  if (street.description) section('Historia').append(element('p', null, street.description));
+  if (street.legal_basis) section('Base legal').append(element('p', null, street.legal_basis));
 
-  // Previous names
   const previousNames = street.previous_names || street.old_names || [];
-  if (previousNames.length > 0) {
-    html += `<div class="section previous-names">
-      <div class="section-title">Nombres anteriores</div>`;
-
-    previousNames.forEach(name => {
-      if (typeof name === 'string') {
-        html += `<span class="previous-name">${escapeHtml(name)}</span>`;
-      } else if (name.name) {
-        html += `<span class="previous-name">${escapeHtml(name.name)}</span>`;
-        if (name.description) {
-          html += `<p style="margin-top: 8px; font-size: 0.9rem;">${escapeHtml(name.description)}</p>`;
-        }
-      }
-    });
-
-    html += '</div>';
+  if (previousNames.length) {
+    const block = section('Nombres anteriores', 'previous-names');
+    for (const entry of previousNames) {
+      const label = typeof entry === 'string' ? entry : entry.name;
+      if (!label) continue;
+      block.append(element('span', 'previous-name', label));
+      if (entry.description) block.append(element('p', null, entry.description));
+    }
   }
 
-  // Wikipedia info
-  if (street.wikipedia && isValidWikipediaUrl(street.wikipedia.url)) {
-    html += `<div class="section wikipedia-section">
-      <div class="section-title">Wikipedia</div>
-      <p>${escapeHtml(street.wikipedia.summary)}</p>
-      <a href="${escapeHtml(street.wikipedia.url)}" target="_blank" rel="noopener noreferrer" class="wikipedia-link">Leer más en Wikipedia →</a>
-    </div>`;
+  const wiki = street.wikipedia;
+  if (wiki && isValidWikipediaUrl(wiki.url)) {
+    const link = element('a', 'wikipedia-link', 'Leer más en Wikipedia →');
+    link.href = wiki.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    section('Wikipedia', 'wikipedia-section').append(element('p', null, wiki.summary), link);
   }
-
-  // Share button
-  html += createShareButton(streetName || street.current_name);
-
-  historyEl.innerHTML = html;
 }
 
 function hideLoading() {
@@ -410,18 +343,21 @@ function showSearchResults(query) {
 
   input.removeAttribute('aria-activedescendant');
   if (!matches.length) {
-    results.innerHTML = '<div class="search-result-item" role="presentation">No se encontraron calles</div>';
-    searchStatus.textContent = 'No se encontraron calles';
+    const message = element('div', 'search-result-item', 'No se encontraron calles');
+    message.setAttribute('role', 'presentation');
+    results.replaceChildren(message);
+    searchStatus.textContent = message.textContent;
   } else {
-    results.innerHTML = matches.map((name, index) => {
-      const hasHistory = !!streets.get(name).historyData;
-      return `
-        <div class="search-result-item" data-street="${escapeHtml(name)}" role="option" aria-selected="false" id="search-option-${index}">
-          <span class="street-name">${escapeHtml(name)}</span>
-          ${hasHistory ? '<span class="has-history">con historia</span>' : ''}
-        </div>
-      `;
-    }).join('');
+    results.replaceChildren(...matches.map((name, index) => {
+      const option = element('div', 'search-result-item');
+      option.id = 'search-option-' + index;
+      option.dataset.street = name;
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', 'false');
+      option.append(element('span', 'street-name', name));
+      if (streets.get(name).historyData) option.append(element('span', 'has-history', 'con historia'));
+      return option;
+    }));
     searchStatus.textContent = matches.length === 1 ? '1 sugerencia' : matches.length + ' sugerencias';
   }
   results.scrollTop = 0;
@@ -490,9 +426,7 @@ function selectStreet(name, opener) {
 
   street.layer.setStyle({ color: CONFIG.COLORS.HIGHLIGHT, weight: 5 });
   map.fitBounds(street.layer.getBounds(), { padding: CONFIG.MAP_PADDING, maxZoom: CONFIG.MAP_MAX_ZOOM });
-  if (street.historyData) showStreetInfo(street.historyData, name);
-  else showNoHistoryMessage(name);
-  attachShareHandler();
+  showStreetInfo(street.historyData, name);
   panel.inert = false;
   panel.classList.remove('hidden');
   panel.scrollTop = 0;
@@ -516,6 +450,7 @@ function restoreStreetFromURL() {
   else closePanel(false);
 }
 
+document.querySelector('.share-button').addEventListener('click', shareStreet);
 document.getElementById('close-panel').addEventListener('click', () => closePanel());
 document.getElementById('about-link').addEventListener('click', event => {
   event.preventDefault();

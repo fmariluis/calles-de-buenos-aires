@@ -4,7 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
-const { replaceFiles } = require('./data_files');
+const { dataDir, publicDataDir, historyName, replaceFiles } = require('./data_files');
 const reviewedTitles = require('../data/wikipedia_titles.json');
 
 async function fetchArticles(titles, request) {
@@ -40,7 +40,8 @@ function articleFor(title, pages) {
 }
 
 async function enrichStreets({
-  input = path.join(__dirname, '../data/calles_buenos_aires_final.json'),
+  input = path.join(dataDir, historyName),
+  output,
   titles = reviewedTitles, request = fetch, delay = 1000
 } = {}) {
   const data = JSON.parse(fs.readFileSync(input, 'utf8'));
@@ -71,12 +72,15 @@ async function enrichStreets({
     }
   }
 
-  replaceFiles([[input, JSON.stringify(data, null, 2)]]);
+  const contents = JSON.stringify(data, null, 2);
+  const files = [[input, contents]];
+  if (output) files.push([output, contents]);
+  replaceFiles(files);
   console.log('Updated ' + entries.length + ' reviewed Wikipedia summaries');
 }
 
 if (require.main === module) {
-  enrichStreets().catch(error => {
+  enrichStreets({ output: path.join(publicDataDir, historyName) }).catch(error => {
     console.error(error.message);
     process.exitCode = 1;
   });

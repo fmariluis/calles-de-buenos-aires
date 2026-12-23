@@ -3,8 +3,12 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
 const root = path.join(__dirname, '..');
-const streetsFile = path.join(root, 'data/buenos_aires_streets.geojson');
-const publicStreetsFile = path.join(root, 'public/data/buenos_aires_streets.geojson');
+const dataDir = path.join(root, 'data');
+const publicDataDir = path.join(root, 'public/data');
+const geometryName = 'buenos_aires_streets.geojson';
+const historyName = 'calles_buenos_aires_final.json';
+const streetsFile = path.join(dataDir, geometryName);
+const publicStreetsFile = path.join(publicDataDir, geometryName);
 
 // Stage beside each target so renames stay on the same filesystem. Keep the
 // original files until all replacements succeed, including the public copy.
@@ -56,4 +60,7 @@ function validateCoverage(features, baseline = publicStreetsFile) {
   }
 }
 
-module.exports = { streetsFile, publicStreetsFile, replaceFiles, validateCoverage };
+module.exports = {
+  dataDir, publicDataDir, geometryName, historyName,
+  streetsFile, publicStreetsFile, replaceFiles, validateCoverage
+};

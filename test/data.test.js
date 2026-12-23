@@ -8,8 +8,10 @@ const { streets } = require('../data/calles_buenos_aires_final.json');
 const titles = require('../data/wikipedia_titles.json');
 const { fetchStreets } = require('../scripts/fetch_streets');
 const { filterStreets } = require('../scripts/filter_to_caba');
-const { enrichStreets, articleFor } = require('../scripts/enrich_from_wikipedia');
-const { replaceFiles, streetsFile, publicStreetsFile } = require('../scripts/data_files');
+const { enrichStreets } = require('../scripts/enrich_from_wikipedia');
+const { syncData } = require('../scripts/sync_data');
+const { build } = require('../scripts/build');
+const { replaceFiles, streetsFile, dataDir, geometryName, historyName } = require('../scripts/data_files');
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'calles-'));
@@ -54,20 +56,11 @@ test('full names, titles and street types resolve independently of data order', 
   }
 });
 
-test('published copies match canonical files and have unique way IDs and reviewed article URLs', () => {
-  assert.ok(fs.readFileSync(streetsFile).equals(fs.readFileSync(publicStreetsFile)));
-  assert.deepEqual(streets, require('../public/data/calles_buenos_aires_final.json').streets);
-  const { features } = JSON.parse(fs.readFileSync(streetsFile));
-  assert.equal(new Set(features.map(f => f.properties.id)).size, features.length);
-  assert.equal(streets.length, 2072);
-  assert.equal(new Set(Object.values(titles)).size, Object.keys(titles).length);
-  assert.equal(streets.filter(s => s.wikipedia).length, Object.keys(titles).length);
-  for (const { current_name, wikipedia } of streets) {
-    assert.equal(wikipedia?.title, titles[current_name], current_name);
-    if (!wikipedia) continue;
-    const page = { title: wikipedia.title, extract: wikipedia.summary };
-    assert.deepEqual(articleFor(wikipedia.title, [page]), wikipedia);
-  }
+test('published runtime data matches the validated canonical files', () => {
+  syncData({ check: true });
+});
+
+test('Wikipedia assignments distinguish streets with similar names', () => {
   assert.equal(titles['DÍAZ, CORONEL'], 'Avenida Coronel Díaz');
   assert.equal(titles['ALCORTA, AMANCIO'], 'Avenida Amancio Alcorta');
   assert.equal(titles['SAN JUAN'], 'Avenida San Juan (Buenos Aires)');
@@ -145,8 +138,10 @@ test('Wikipedia requires the reviewed title and rejects partial or ambiguous upd
   fs.writeFileSync(input, original);
   const title = 'Avenida Coronel Díaz';
   const page = { title, extract: 'Una avenida de la ciudad de Buenos Aires.' };
+  const output = input + '.public';
+  fs.writeFileSync(output, original);
   const refresh = pages => enrichStreets({
-    input, titles: { 'DÍAZ, CORONEL': title }, request: async () => response({ query: { pages } })
+    input, output, titles: { 'DÍAZ, CORONEL': title }, request: async () => response({ query: { pages } })
   });
   for (const pages of [
     [],
@@ -157,7 +152,9 @@ test('Wikipedia requires the reviewed title and rejects partial or ambiguous upd
     await assert.rejects(refresh(pages), /Review Wikipedia/);
     assert.equal(fs.readFileSync(input, 'utf8'), original);
   }
+  assert.equal(fs.readFileSync(output, 'utf8'), original);
   await refresh([page]);
+  assert.ok(fs.readFileSync(input).equals(fs.readFileSync(output)));
   const { streets } = JSON.parse(fs.readFileSync(input));
   assert.equal(streets[0].wikipedia.title, title);
   assert.equal(streets[1].wikipedia, undefined);
@@ -199,4 +196,55 @@ test('a failed Wikipedia batch preserves earlier summaries even after a successf
   await assert.rejects(enrichStreets({ input, request, delay: 0 }), /offline/);
   assert.equal(calls, 4);
   assert.equal(fs.readFileSync(input, 'utf8'), original);
+});
+
+test('sync detects drift without writing and repairs just the runtime copies', t => {
+  const target = tempDir(t);
+  const history = path.join(target, historyName);
+  fs.writeFileSync(history, 'stale');
+  assert.throws(() => syncData({ target, check: true }), /sync-data/);
+  assert.equal(fs.readFileSync(history, 'utf8'), 'stale');
+  syncData({ target });
+  assert.deepEqual(fs.readdirSync(target).sort(), [geometryName, historyName]);
+  for (const file of [geometryName, historyName]) {
+    assert.ok(fs.readFileSync(path.join(target, file)).equals(fs.readFileSync(path.join(dataDir, file))));
+  }
+});
+
+test('sync rejects unfiltered, duplicate or malformed ways before copying history', t => {
+  const source = tempDir(t);
+  const target = tempDir(t);
+  for (const file of [historyName, 'wikipedia_titles.json', 'caba_boundary.geojson']) {
+    fs.copyFileSync(path.join(dataDir, file), path.join(source, file));
+  }
+  const { features } = JSON.parse(fs.readFileSync(streetsFile));
+  const feature = features[0];
+  for (const invalid of [
+    [feature, feature],
+    [{ ...feature, geometry: { type: 'LineString', coordinates: [[0, 0], [1, 1]] } }],
+    [{ ...feature, geometry: { type: 'LineString', coordinates: [[0, 0]] } }]
+  ]) {
+    fs.writeFileSync(path.join(source, geometryName), JSON.stringify({ type: 'FeatureCollection', features: invalid }));
+    assert.throws(() => syncData({ source, target }), /Duplicate or out-of-bounds|Malformed street/);
+    assert.deepEqual(fs.readdirSync(target), []);
+  }
+});
+
+test('production build drops old lookup copies and includes both runtime files', async t => {
+  const dist = tempDir(t);
+  const data = path.join(dist, 'data');
+  fs.mkdirSync(data);
+  for (const file of ['calles_lookup.json', 'calles_map_data.json']) {
+    fs.writeFileSync(path.join(data, file), 'old build');
+  }
+  await build(dist);
+  assert.deepEqual(fs.readdirSync(data).sort(), [geometryName, historyName]);
+  for (const file of [geometryName, historyName]) {
+    assert.ok(fs.readFileSync(path.join(data, file)).equals(fs.readFileSync(path.join(dataDir, file))));
+  }
+  const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
+  for (const asset of ['app.min.js', 'street-matching.js', 'style.min.css', 'favicon.svg']) {
+    assert.ok(html.includes('"' + asset + '"'), asset);
+    assert.ok(fs.statSync(path.join(dist, asset)).size > 0);
+  }
 });

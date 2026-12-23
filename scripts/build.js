@@ -7,22 +7,14 @@ const esbuild = require('esbuild');
 const fs = require('fs');
 const path = require('path');
 
+const { geometryName, historyName } = require('./data_files');
 const publicDir = path.join(__dirname, '..', 'public');
-const distDir = path.join(__dirname, '..', 'dist');
 
-async function build() {
+async function build(distDir = path.join(__dirname, '..', 'dist')) {
   console.log('Building for production...\n');
 
-  // Create dist directory
-  if (!fs.existsSync(distDir)) {
-    fs.mkdirSync(distDir, { recursive: true });
-  }
-
-  // Create dist/data directory
   const distDataDir = path.join(distDir, 'data');
-  if (!fs.existsSync(distDataDir)) {
-    fs.mkdirSync(distDataDir, { recursive: true });
-  }
+  fs.mkdirSync(distDataDir, { recursive: true });
 
   // Minify JavaScript
   console.log('Minifying JavaScript...');
@@ -50,40 +42,19 @@ async function build() {
   html = html.replace('style.css', 'style.min.css');
   fs.writeFileSync(path.join(distDir, 'index.html'), html);
 
-  fs.copyFileSync(path.join(publicDir, 'street-matching.js'), path.join(distDir, 'street-matching.js'));
-
-  // Copy favicon
-  console.log('Copying favicon...');
-  fs.copyFileSync(
-    path.join(publicDir, 'favicon.svg'),
-    path.join(distDir, 'favicon.svg')
-  );
-
-  // Copy robots.txt if present
-  const robotsSource = path.join(publicDir, 'robots.txt');
-  if (fs.existsSync(robotsSource)) {
-    console.log('Copying robots.txt...');
-    fs.copyFileSync(robotsSource, path.join(distDir, 'robots.txt'));
+  for (const file of ['street-matching.js', 'favicon.svg', 'robots.txt', 'sitemap.xml']) {
+    const source = path.join(publicDir, file);
+    if (['robots.txt', 'sitemap.xml'].includes(file) && !fs.existsSync(source)) continue;
+    fs.copyFileSync(source, path.join(distDir, file));
   }
 
-  // Copy sitemap.xml if present
-  const sitemapSource = path.join(publicDir, 'sitemap.xml');
-  if (fs.existsSync(sitemapSource)) {
-    console.log('Copying sitemap.xml...');
-    fs.copyFileSync(sitemapSource, path.join(distDir, 'sitemap.xml'));
+  // Only the two files requested by the map belong in the production build.
+  for (const file of [geometryName, historyName]) {
+    fs.copyFileSync(path.join(publicDir, 'data', file), path.join(distDataDir, file));
   }
-
-  // Copy data files
-  console.log('Copying data files...');
-  const dataDir = path.join(publicDir, 'data');
-  if (fs.existsSync(dataDir)) {
-    const dataFiles = fs.readdirSync(dataDir);
-    for (const file of dataFiles) {
-      fs.copyFileSync(
-        path.join(dataDir, file),
-        path.join(distDataDir, file)
-      );
-    }
+  // Drop generated copies left by older builds without touching source data.
+  for (const file of ['calles_lookup.json', 'calles_map_data.json']) {
+    fs.rmSync(path.join(distDataDir, file), { force: true });
   }
 
   // Get file sizes
@@ -99,7 +70,11 @@ async function build() {
   console.log(`\nOutput directory: ${distDir}`);
 }
 
-build().catch((err) => {
-  console.error('Build failed:', err);
-  process.exit(1);
-});
+if (require.main === module) {
+  build().catch(error => {
+    console.error('Build failed:', error);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { build };
