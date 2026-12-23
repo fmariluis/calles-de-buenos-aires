@@ -278,6 +278,43 @@ async function shareStreet() {
   }
 }
 
+function showNaming(naming, section) {
+  const book = 'https://pergamo.legislatura.gob.ar/pgmedia/biblioteca/LIBROS%20DIGITALIZADOS/022737_D.pdf';
+  const archive = 'https://boletinoficialpdf.buenosaires.gob.ar/util/imagen.php?idf=1&idn=';
+  const facsimile = naming.year === 1893;
+
+  function source(block, label, url, page) {
+    const link = element('a', 'source-link', label);
+    link.href = url + '#page=' + page;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    block.append(link);
+  }
+
+  if (naming.origin) {
+    const origin = section('Origen del nombre');
+    origin.append(element('p', null, naming.origin));
+    for (const page of naming.book_pages) {
+      source(origin, 'Piñeiro (2008), pág. ' + page, book, page + 1);
+    }
+  }
+
+  const title = naming.uncertain ? 'Referencia en revisión' : 'Traza en ' + naming.year;
+  const route = section(title, 'historic-route');
+  route.append(element('p', null, naming.route));
+  // The 1896 reprint of the 1893 ordinance has its own pagination inside
+  // Piñeiro's appendix. The 1904 scan starts on printed page 184.
+  const pdf = facsimile ? book : archive + '261128';
+  const edition = facsimile ? 'Facsímil de 1896' : 'Ordenanza de 1904';
+  const pages = naming.ordinance_pages;
+  const label = pages.length > 1 ? 'págs. ' + pages.join('–') : 'pág. ' + pages[0];
+  source(route, edition + ', ' + label, pdf, pages[0] + (facsimile ? 463 : -183));
+  if (naming.minutes_page) {
+    source(route, 'Actas de 1893, pág. ' + naming.minutes_page, archive + '213583', naming.minutes_page - 603);
+  }
+  source(route, 'Art. 1 de la ordenanza de ' + naming.year, pdf, facsimile ? 464 : 1);
+}
+
 function showStreetInfo(street, name) {
   document.getElementById('street-name').textContent = street?.current_name || name;
   document.getElementById('no-history').hidden = !!street;
@@ -292,8 +329,14 @@ function showStreetInfo(street, name) {
     return block;
   }
 
-  if (street.description) section('Historia').append(element('p', null, street.description));
-  if (street.legal_basis) section('Base legal').append(element('p', null, street.legal_basis));
+  if (street.naming) showNaming(street.naming, section);
+  if (street.description) {
+    const title = street.naming ? 'Historia · Piñeiro (2003)' : 'Historia';
+    section(title).append(element('p', null, street.description));
+  }
+  if (street.legal_basis && !street.naming) {
+    section('Base legal').append(element('p', null, street.legal_basis));
+  }
 
   const previousNames = street.previous_names || street.old_names || [];
   if (previousNames.length) {

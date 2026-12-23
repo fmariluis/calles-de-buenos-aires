@@ -8,6 +8,7 @@ Street history data extracted from ["Las calles de Buenos Aires. Sus nombres des
 
 - 2,072 streets documented
 - 104 streets with reviewed Spanish Wikipedia articles
+- 202 records with references to the 1893 and 1904 ordinances, including one unresolved reading for Yeruá
 - 1,898 of 2,072 historical records matched to OpenStreetMap names (91.6%)
 
 ## Development
@@ -25,6 +26,14 @@ npm run dev
 The site reads street history and geometry from `public/data/`. Both refresh commands below update the corresponding canonical and public files together after validation. For manual changes, edit `data/` and run `npm run sync-data`. This offline command checks the reviewed article assignments and the saved city boundary before copying changed runtime files. Run `npm run check-data` to validate without writing. Commit both copies together.
 
 Run `npm test` with Node.js 18 or newer for offline checks. `npm run analyze` uses the same name matching as the map and distinguishes historical records from map names. Coverage measures matches, not independently verified accuracy. Review unresolved names in `public/street-matching.js` before adding an alias. The matcher preserves titles and skips ambiguous surname-only matches.
+
+### Historical street names
+
+The optional `naming` object in the canonical history file stores Spanish summaries alongside the original 2003 description. The first 202 records were selected from mapped entries under 88 characters with no Wikipedia or structured previous names, starting with the exact citation for 27 November 1893 or 28 October 1904.
+
+- `route` describes the street at the time of the ordinance. `ordinance_pages` uses the printed page numbers in the municipal list attached to article 1. The [1893 council minutes](https://boletinoficial.buenosaires.gob.ar/normativaba/norma/213583) differ from the [1896 municipal reprint](https://pergamo.legislatura.gob.ar/pgmedia/biblioteca/LIBROS%20DIGITALIZADOS/022737_D.pdf#page=464). Use the reprint for 1893 and the [municipal scan](https://boletinoficial.buenosaires.gob.ar/normativaba/norma/261128) for 1904. Aguirre cites both 1893 versions via `minutes_page`. Yeruá is marked `uncertain` because the two references on pages 234–235 disagree.
+- `origin` and `book_pages` refer to Alberto Gabriel Piñeiro, [*Barrios, calles y plazas de la Ciudad de Buenos Aires* (2008)](https://pergamo.legislatura.gob.ar/pgmedia/biblioteca/LIBROS%20DIGITALIZADOS/022737_D.pdf). Pages 56–57 explain the choice of edition. Huemul has a municipal entry only. Keep historical interpretations separate from the ordinance.
+- Before adding an entry, check the name, date and row against the scan. OCR can detach names from the route column. Record printed pages, including both pages of a split row. The panel converts these to PDF positions. Run `npm run sync-data` and `npm test` after editing. The build does not require the PDFs.
 
 ### Street geometry
 

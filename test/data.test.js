@@ -9,7 +9,7 @@ const titles = require('../data/wikipedia_titles.json');
 const { fetchStreets } = require('../scripts/fetch_streets');
 const { filterStreets } = require('../scripts/filter_to_caba');
 const { enrichStreets } = require('../scripts/enrich_from_wikipedia');
-const { syncData } = require('../scripts/sync_data');
+const { syncData, validateNaming } = require('../scripts/sync_data');
 const { build } = require('../scripts/build');
 const { replaceFiles, streetsFile, dataDir, geometryName, historyName } = require('../scripts/data_files');
 
@@ -58,6 +58,38 @@ test('full names, titles and street types resolve independently of data order', 
 
 test('published runtime data matches the validated canonical files', () => {
   syncData({ check: true });
+});
+
+test('ordinance numbers retain thousands separators and follow the current name', () => {
+  const byName = name => streets.find(street => street.current_name === name);
+  const eyle = byName('EYLE, PETRONA');
+  assert.equal(eyle.legal_basis, 'Ordenanza N° 52.180/1997, B.O. N° 422.');
+  assert.throws(() => validateNaming({ ...eyle, legal_basis: 'Ordenanza N° 52.' }), /Incomplete ordinance/);
+  assert.match(byName('COSSETTINI, OLGA').legal_basis, /^Ley N° 702\/2001/);
+  assert.equal(byName('BEADE').legal_basis, undefined);
+  assert.ok(!streets.some(s => /^Ordenanza N[°º] \d{1,2}\.$/.test(s.legal_basis)));
+});
+
+test('historical routes and name origins have distinct, verifiable sources', () => {
+  const records = streets.filter(s => s.naming);
+  assert.ok(records.filter(s => s.naming.year === 1893).length >= 90);
+  assert.ok(records.filter(s => s.naming.year === 1904).length >= 112);
+  const match = createMatcher(records);
+  const aguirre = match('Aguirre').street.naming;
+  assert.equal(aguirre.minutes_page, 615);
+  assert.deepEqual(aguirre.ordinance_pages, [6]);
+  assert.deepEqual(aguirre.book_pages, [35, 58]);
+  assert.equal(match('Yerúa').street.naming.uncertain, true);
+  assert.equal(match('Huemul').street.naming.origin, undefined);
+  const street = match('Barrientos').street;
+  assert.deepEqual(street.naming.ordinance_pages, [189]);
+  assert.deepEqual(street.naming.book_pages, [68, 88]);
+  for (const bad of [
+    { year: 1893 }, { ordinance_pages: [6] }, { ordinance_pages: [189, 191] },
+    { book_pages: [] }, { origin: undefined }, { minutes_page: 615 }
+  ]) {
+    assert.throws(() => validateNaming({ ...street, naming: { ...street.naming, ...bad } }), /Barrientos/i);
+  }
 });
 
 test('Wikipedia assignments distinguish streets with similar names', () => {

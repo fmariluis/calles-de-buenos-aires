@@ -8,6 +8,28 @@ const {
 const { boundaryRing, filteredFeatures } = require('./filter_to_caba');
 const { articleFor } = require('./enrich_from_wikipedia');
 
+function validateNaming(street) {
+  const { current_name: name, description, legal_basis: basis, naming } = street;
+  const number = description?.match(/^Ordenanza N[°º] \d{1,2}\.\d{3}/)?.[0];
+  if (number) assert.ok(basis?.startsWith(number), 'Incomplete ordinance number for ' + name);
+  if (!naming) return;
+
+  const { year, route, ordinance_pages: pages, minutes_page: minutes, origin, book_pages: book } = naming;
+  const check = condition => assert.ok(condition, 'Check naming sources for ' + name);
+  const validPages = (values, first, last) => Array.isArray(values) && values.length > 0 &&
+    values.every(page => Number.isInteger(page) && page >= first && page <= last);
+  const dates = { 1893: '27/11/1893', 1904: '28/10/1904' };
+  check(year === 1893 || year === 1904);
+  check(basis === 'Ordenanza del ' + dates[year] + '.' && description.startsWith(basis));
+  check(typeof route === 'string' && route.trim());
+  check(year === 1893 ? validPages(pages, 1, 30) : validPages(pages, 184, 238));
+  check(pages.length === 1 || (pages.length === 2 && pages[1] === pages[0] + 1));
+  if (minutes !== undefined) check(year === 1893 && validPages([minutes], 609, 639));
+  if (origin !== undefined || book !== undefined) {
+    check(typeof origin === 'string' && origin.trim() && validPages(book, 29, 447));
+  }
+}
+
 function validateHistory(data, titles) {
   const { streets, metadata, historical_names: oldNames } = data;
   assert.equal(streets.length, 2072, 'Incomplete street history');
@@ -15,9 +37,11 @@ function validateHistory(data, titles) {
   assert.equal(oldNames.length, metadata.total_historical_names);
   assert.equal(new Set(Object.values(titles)).size, Object.keys(titles).length, 'Duplicate Wikipedia title');
   const names = new Set();
-  for (const { current_name: name, wikipedia } of streets) {
+  for (const street of streets) {
+    const { current_name: name, wikipedia } = street;
     assert.ok(name?.trim() && !names.has(name), 'Missing or duplicate street name: ' + name);
     names.add(name);
+    validateNaming(street);
     assert.equal(wikipedia?.title, titles[name], 'Check Wikipedia assignment for ' + name);
     if (wikipedia) {
       const page = { title: wikipedia.title, extract: wikipedia.summary };
@@ -66,4 +90,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { syncData };
+module.exports = { syncData, validateNaming };

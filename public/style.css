@@ -197,6 +197,20 @@ body {
   margin-bottom: 5px;
 }
 
+#street-history .source-link {
+  display: inline-block;
+  margin: 4px 12px 0 0;
+  padding: 2px 0;
+  color: #245a97;
+  font-size: 0.9rem;
+  text-underline-offset: 3px;
+}
+
+#street-history .historic-route {
+  border-left: 3px solid #38a169;
+  padding-left: 12px;
+}
+
 #street-history .previous-names {
   background: #f7fafc;
   padding: 10px;
